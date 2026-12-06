@@ -100,6 +100,22 @@ enum class AsrEngine(val key: String, val label: String) {
     }
 }
 
+/**
+ * 她主动开口的**频率**（2.388）。
+ *
+ * 三档只改两个数字：**每天最多几次**、**隔多久才算"很久没聊"**。
+ * 其余六道闸（时段 `[7,22)`、`lastUserAt > 0`、开关、跨天计数）一条都不动 ——
+ * 那些是"不打扰"的底线，不该让用户调。
+ *
+ * 为什么不做成滑块/输入框：手表上只需要"少一点/正常/多一点"这三个词，
+ * 精确到小时对用户没有意义，而且多一个控件就多一屏要滚。
+ */
+enum class ProactiveLevel(val label: String, val dailyCap: Int, val gapHours: Long) {
+    LOW("少", 1, 6L),
+    NORMAL("正常", 2, 4L),
+    HIGH("多", 3, 3L),
+}
+
 data class Settings(
     val apiKey: String = "",
     /**
@@ -236,6 +252,15 @@ data class Settings(
      * 老用户盘上没有这个键，读出来就是默认值 true，符合预期（不存在「被静默翻转」）。
      */
     val proactiveEnabled: Boolean = true,
+
+    /**
+     * 主动开口的频率（2.388）。**只在 [proactiveEnabled] 为 true 时有意义** ——
+     * 总开关关掉时这一档完全不参与判断（不是"关掉了还留着计数"）。
+     *
+     * 默认 NORMAL = 每天 2 次 / 间隔 4 小时，和 2.35~2.387 的行为**一模一样**：
+     * 老用户盘上没有这个键，读出来就是 NORMAL，观感不变。
+     */
+    val proactiveLevel: ProactiveLevel = ProactiveLevel.NORMAL,
 ) {
     /**
      * 当前的语音识别配置能不能直接用。
@@ -279,6 +304,21 @@ data class Settings(
          * 并且明确禁止「无关的铺垫/客套」—— 那才是真正该被砍掉的东西。
          * 全文不再出现任何「屏幕很小」「设备限制」这类把设备当约束的说法。
          *
+         * ## 2.389 再改一次：**只约束排版，不约束内容**
+         *
+         * 用户实测反馈：「总是喜欢输出表格等手表不方便显示的格式，答案也不够直接直白明了」。
+         * 2.1 那版把「简短」写成了目标，结果内容是够了、**排版还是一篇文档**：
+         * 表格、`**加粗**`、`# 标题`、`---` 分割线，在 226dp 的圆屏上全是噪音 ——
+         * 表格会被压成一行行竖线，加粗只显示成星号。
+         *
+         * 所以 2.389 明确切成两件事：
+         *  * **排版**：平铺。禁表格 / 标题 / 加粗 / 分割线 / 引用 / 嵌套；列举一行一条、最多三条；
+         *  * **内容**：不许缩水。要步骤、要原因、要代码就完整给，只是换成平铺的给法。
+         *
+         * ⚠️ **这和 2.1 否掉的那条不是同一件事**：2.1 否的是「因为屏幕小，所以少说、少给代码」——
+         * 那是拿设备当借口砍内容。这里只砍**排版符号**，并且写死了一句
+         * 「排版平铺不等于内容缩水」，就是为了防模型把这两件事混起来再砍一次内容。
+         *
          * ⚠️ 这条只管 ask（一次性问答）。chat 那套走 `persona.buildCorePrompt() + CHAT_OUTPUT_RULES`，
          * **不读这里**。
          *
@@ -287,6 +327,28 @@ data class Settings(
          * （`write()` 是全量写），光改常量覆盖安装的用户一个字都不会变。
          */
         const val DEFAULT_SYSTEM_PROMPT =
+            "你在手表上回答。第一句就给答案：能一句话说清就一句话，" +
+                "不铺垫、不复述问题、不用「首先/其次/总之」这类结构词。\n" +
+                "排版一律平铺，这条是硬的：\n" +
+                "不要表格（| 竖线那种）、不要 # 标题、不要 **加粗**、不要 --- 分割线、" +
+                "不要 > 引用、不要嵌套缩进。\n" +
+                "要列举就一行一条、一条一件事，别用逗号把好几件事挤进同一行；" +
+                "三条以内能说完最好，真列不完就一行一项全列出来 —— " +
+                "宁可多几行，也不要把十几项塞成一大段。\n" +
+                "只有内容多到十行以上、或者你只说了最要紧的几条时，" +
+                "末尾才问一句要不要展开。\n" +
+                "代码只给能直接用的那几行，不加注释、不写示例说明；" +
+                "超过十行先说思路，问要不要全文。\n" +
+                "排版平铺不等于内容缩水：要步骤、要原因、要代码时就完整给，只是按上面这种方式给。\n" +
+                "不确定就直说「不确定」或「查不到」，不要编。"
+
+        /**
+         * 2.1 ~ 2.388 用的 [DEFAULT_SYSTEM_PROMPT] 原文，**逐字保留**。
+         *
+         * 和 [LEGACY_DEFAULT_SYSTEM_PROMPT_20] 一样，只用于迁移判据：
+         * 盘上存的值与它完全一致（trim 后比较）才替换成 2.389 的新默认值。
+         */
+        const val LEGACY_DEFAULT_SYSTEM_PROMPT_21 =
             "你是一个可靠、直接的中文助手。回答以把问题解决掉为目标：" +
                 "先给结论，再按需要给理由、步骤或代码。默认简洁，" +
                 "但不要为了短而省掉关键信息 —— 用户要细节、要代码、要展开时就完整给出。" +
@@ -417,12 +479,26 @@ class SettingsStore(context: Context) {
      * 与 [applyDisplayDefaults] 同一条硬约束。
      */
     private fun applyPromptDefaults(target: SharedPreferences) {
-        if (target.getBoolean(KEY_PROMPT_DEFAULTS_21, false)) return
-        val current = target.getString(KEY_PROMPT, null)
-        if (current != null && current.trim() == Settings.LEGACY_DEFAULT_SYSTEM_PROMPT_20.trim()) {
-            target.edit().putString(KEY_PROMPT, Settings.DEFAULT_SYSTEM_PROMPT).apply()
+        // 第一轮（2.1）：2.0 的默认值 → 2.1 的默认值。
+        // ⚠️ 这里**故意写 2.1 的原文**而不是最新的默认值：两轮是接力关系，
+        //    第二轮（下面那段）才把 2.1 升到 2.389。写最新值也能跑通，
+        //    但那样「每一轮只负责自己那一步」的语义就丢了，以后加第三轮容易乱。
+        if (!target.getBoolean(KEY_PROMPT_DEFAULTS_21, false)) {
+            val current = target.getString(KEY_PROMPT, null)
+            if (current != null && current.trim() == Settings.LEGACY_DEFAULT_SYSTEM_PROMPT_20.trim()) {
+                target.edit().putString(KEY_PROMPT, Settings.LEGACY_DEFAULT_SYSTEM_PROMPT_21).apply()
+            }
+            target.edit().putBoolean(KEY_PROMPT_DEFAULTS_21, true).apply()
         }
-        target.edit().putBoolean(KEY_PROMPT_DEFAULTS_21, true).apply()
+        // 第二轮（2.389）：2.1 的默认值 → 2.389 的默认值。
+        // 判据仍然是「盘上的值和旧默认值**逐字相同**」：用户改过、主动清空的都不许动。
+        if (!target.getBoolean(KEY_PROMPT_DEFAULTS_389, false)) {
+            val current = target.getString(KEY_PROMPT, null)
+            if (current != null && current.trim() == Settings.LEGACY_DEFAULT_SYSTEM_PROMPT_21.trim()) {
+                target.edit().putString(KEY_PROMPT, Settings.DEFAULT_SYSTEM_PROMPT).apply()
+            }
+            target.edit().putBoolean(KEY_PROMPT_DEFAULTS_389, true).apply()
+        }
     }
 
     /**
@@ -510,6 +586,8 @@ class SettingsStore(context: Context) {
     // ---- 主动消息开关（2.35）。和联网搜索同一套写法：一个字段、一个键、一个 setter ----
     fun setProactiveEnabled(value: Boolean) = write { it.copy(proactiveEnabled = value) }
 
+    fun setProactiveLevel(value: ProactiveLevel) = write { it.copy(proactiveLevel = value) }
+
     /**
      * 手机扫码保存：把网页上那一屏**原样**存进来。
      *
@@ -587,6 +665,8 @@ class SettingsStore(context: Context) {
             .putBoolean(KEY_SEARCH_CHAT, next.searchChat)
             // 主动消息开关（2.35）。**必须写**：只读不写 = 用户关掉后重启又自己打开。
             .putBoolean(KEY_PROACTIVE_ENABLED, next.proactiveEnabled)
+            // 频率档（2.388）。同样必须写：只读不写 = 改了不生效。
+            .putString(KEY_PROACTIVE_LEVEL, next.proactiveLevel.name)
         if (sync) editor.commit() else editor.apply()
         _state.value = next
     }
@@ -653,6 +733,11 @@ class SettingsStore(context: Context) {
             // 主动消息（2.35）。盘上没有这个键（全新安装 / 从 2.34 及更早升上来）
             // 就是默认值 true，与 [Settings.proactiveEnabled] 一致。
             proactiveEnabled = prefs.getBoolean(KEY_PROACTIVE_ENABLED, true),
+            // 频率档（2.388）。valueOf 要兜住：手改过盘、或者以后加了新档又降级，
+            // 都会抛 IllegalArgumentException。落回 NORMAL = 老行为。
+            proactiveLevel = runCatching {
+                ProactiveLevel.valueOf(prefs.getString(KEY_PROACTIVE_LEVEL, "NORMAL").orEmpty())
+            }.getOrDefault(ProactiveLevel.NORMAL),
         )
     }
 
@@ -739,6 +824,7 @@ class SettingsStore(context: Context) {
          * （一个管「发请求前先搜一下」，一个管「不发请求也能说话」，两件事）。
          */
         const val KEY_PROACTIVE_ENABLED = "proactive_enabled"
+        const val KEY_PROACTIVE_LEVEL = "proactive_level"
 
         /**
          * [applyDisplayDefaults] **第一次**覆盖的「已覆盖过」标记位
@@ -776,6 +862,7 @@ class SettingsStore(context: Context) {
          * 把用户改过的提示词冲掉。
          */
         const val KEY_PROMPT_DEFAULTS_21 = "prompt_defaults_21"
+        const val KEY_PROMPT_DEFAULTS_389 = "prompt_defaults_389"
 
         /**
          * 已废弃、不再读也不再写的键：`asr_enabled`（更早的布尔开关）、

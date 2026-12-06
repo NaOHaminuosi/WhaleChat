@@ -278,6 +278,21 @@ fun ChatScreen(
     var menuFor by remember { mutableStateOf<Int?>(null) }
 
     /**
+     * 「记住这条」之后那句轻提示（2.387）。
+     *
+     * 为什么不复用 [ChatEngine.notice]：那条通道是**错误色**的（缺 Key、语音失败都走它），
+     * 「记住了」用红色横幅显示会读成「出错了」。这里就是一个 1.6 秒后自己消失的小条，
+     * 不需要点「知道了」，也不挡输入按钮。
+     */
+    var pinToast by remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(pinToast) {
+        if (pinToast != null) {
+            delay(1600)
+            pinToast = null
+        }
+    }
+
+    /**
      * 「重新生成」的警告确认状态：值为待重新生成那条助手消息的下标。
      * 只有「后面还有内容」的情形才弹警告（后面什么都没有时直接执行，不弹）。
      */
@@ -675,6 +690,12 @@ fun ChatScreen(
                 }
             }
 
+            // 「记住这条」的回执（2.387）。中性色、无按钮、1.6 秒自动消失 ——
+            // 它只是告诉用户「点到了、写进去了」，不该打断任何事。
+            pinToast?.let { text ->
+                item(key = "pin-toast") { PinToast(text) }
+            }
+
             // 只在第一条增量到达之前显示「正在思考…」。
             // 正文或思维链一开始进，消息卡片自己就是进度指示，再叠一张反而乱。
             val pending = streaming && messages.lastOrNull()
@@ -957,6 +978,26 @@ fun ChatScreen(
                             copyMessage(message.content)
                         },
                     )
+                    // ★ 2.387：把这句话钉进她的长期记忆，不经过模型、不联网。
+                    //   只出现在**用户自己的消息**上 —— 让她「记住」她自己说的话没有意义，
+                    //   而且那一项会让助手菜单变成 3 项，圆屏更挤。
+                    if (isUser) {
+                        add(
+                            DialogAction("记住这条", icon = AppIcons.Bookmark) {
+                                menuFor = null
+                                val pid = conversation?.personaId
+                                if (pid != null) {
+                                    // 2.387：反馈用页面自己的轻提示，不用 ChatEngine.postNotice ——
+                                    // 那条通道是红色的（给错误用的），「记住了」挂上去像报错。
+                                    pinToast = if (ChatEngine.pinMemory(pid, message.content)) {
+                                        "记住了"
+                                    } else {
+                                        "这句已经在记着了"
+                                    }
+                                }
+                            },
+                        )
+                    }
                     if (isUser && isLastUser) {
                         add(
                             DialogAction("删除此信息", destructive = true, icon = AppIcons.Delete) {

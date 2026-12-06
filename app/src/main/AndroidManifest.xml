@@ -15,6 +15,12 @@
         <intent>
             <action android:name="android.speech.action.RECOGNIZE_SPEECH" />
         </intent>
+        <!-- 2.384：输入页在拉起系统输入界面前会先 resolveActivity 探一下谁能接。
+             不加这一段，API 30+ 的包可见性会让它恒返回 null —— 正经 Wear OS 机器
+             也会被误判成「不支持」而白白降级成内置输入框。 -->
+        <intent>
+            <action android:name="android.support.wearable.input.action.REMOTE_INPUT" />
+        </intent>
     </queries>
 
     <application

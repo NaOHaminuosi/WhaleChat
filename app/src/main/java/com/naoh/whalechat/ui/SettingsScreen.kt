@@ -34,6 +34,7 @@ import androidx.wear.compose.material3.TextToggleButton
 import com.naoh.whalechat.data.AsrEngine
 import com.naoh.whalechat.data.ChatEngine
 import com.naoh.whalechat.data.ChatMode
+import com.naoh.whalechat.data.ProactiveLevel
 import com.naoh.whalechat.net.DeepSeekException
 import kotlinx.coroutines.launch
 
@@ -479,6 +480,45 @@ fun SettingsScreen(
                             )
                         },
                     )
+                }
+
+                // ★ 2.388：主动开口的**频率**。只在总开关打开时出现 ——
+                // 关着的时候摆一排「少/正常/多」是在暗示"关掉了也还管用"。
+                //
+                // 三档只改两个数字（每天几次 / 隔多久算久），其余几道闸（时段、开关）
+                // 是"不打扰"的底线，不开放给用户调 —— 所以这里**只有一排放置**，
+                // 不做滑块、不做输入框。
+                if (settings.proactiveEnabled) {
+                    item(key = "proactive_level_header") {
+                        Text(
+                            text = "主动频率",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    item(key = "proactive_level") {
+                        ButtonGroup(
+                            modifier = Modifier.fillMaxWidth(),
+                            contentPadding = PaddingValues(0.dp),
+                        ) {
+                            ProactiveLevel.entries.forEach { level ->
+                                TextToggleButton(
+                                    checked = settings.proactiveLevel == level,
+                                    onCheckedChange = { checked ->
+                                        if (checked) ChatEngine.settings.setProactiveLevel(level)
+                                    },
+                                    modifier = Modifier.weight(1f),
+                                    shapes = selectionToggleShapes(),
+                                ) {
+                                    Text(
+                                        text = level.label,
+                                        style = MaterialTheme.typography.labelMedium,
+                                        maxLines = 1,
+                                    )
+                                }
+                            }
+                        }
+                    }
                 }
             }
 

@@ -33,6 +33,31 @@ data class Conversation(
      */
     val personaId: String? = null,
 
+    /**
+     * 滚动摘要：这条会话「更早发生过什么」。空串 = 从没压过（2.386）。
+     *
+     * 为什么挂在会话上而不是角色上：同一角色理论上只有一条会话，但删角色重建、
+     * 重新开始都会重开会话；摘要跟着会话走，「重新开始」才能一次清干净。
+     *
+     * 格式是多行（每行一条带日期锚的事），**总长 ≤ 160 字**（见 [SummaryCompress]）。
+     * 注入时整块包成【之前聊过】，位置在人设之后、【你记得】之前 ——
+     * 时间轴从远到近，摘要一定在记忆**前面**。
+     *
+     * ⚠️ 不要把它塞进 [ChatMessage]：那会让 regenerate / 编辑重发 / 复制全都要改
+     * （和 `BubbleSplit` 的注释是同一个理由）。
+     */
+    val summary: String = "",
+
+    /**
+     * 摘要压到哪条消息为止（**存 timestamp，不是索引**）。
+     *
+     * ⚠️ 必须用 timestamp：删消息、regenerate、[ChatEngine.rewrite] 都会让索引错位，
+     * 用索引会导致重复压缩或漏压。0 = 没压过。
+     *
+     * 判据只有一条：`message.timestamp <= summaryUpToTs` 即视为已压过。
+     */
+    val summaryUpToTs: Long = 0L,
+
     // ------------------------------------------------------------ token 用量
     /**
      * 这条会话累计烧掉的 token，**从最后那个 usage chunk 累加而来**。

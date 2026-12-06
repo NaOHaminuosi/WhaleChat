@@ -5,7 +5,16 @@ import org.json.JSONObject
 import java.io.File
 
 /**
- * 一条长期记忆：**关于对方的、稳定的信息**（2.37 / P3）。
+ * 记忆的两种类型（2.387）。
+ *
+ * 分这一刀是因为「他养了只猫叫团子」和「10-19 他说想辞职，我劝他再等等」是两回事：
+ * 前者是**属性**（什么时候提都成立），后者是**事件**（带时间、会推进）。
+ * 混在一起写，模型要么把事件当属性反复提，要么把属性写成流水账。
+ */
+enum class MemoryKind { FACT, EVENT }
+
+/**
+ * 一条长期记忆：**关于对方的、稳定的信息**（2.37 / P3，2.387 加类型与钉住）。
  *
  * 例：「下周三是考试，最近在复习」「不喜欢被叫主人」。
  *
@@ -17,12 +26,18 @@ import java.io.File
  *  * [lastUsedAt]：**淘汰顺序**的依据 —— 超过上限时删最久没被「重新抽到」的那条。
  *    ⚠️ 「被注入进 prompt」**不更新**它（见 [MemoryExtract] 的注释），
  *    否则「最近提到的」会退化成「最近聊的」，语义就错了。
+ *  * [kind]：属性还是事件（2.387）。**只影响淘汰与语义，注入时不加标签** ——
+ *    模型读自然语言，加个「[EVENT]」反而像在念清单。
+ *  * [pinned]：用户亲手钉的（长按「记住这条」/ 说了「记住…」）。
+ *    永不淘汰、注入排最前、「重新开始」不清。用户按了就必须记住，这是这一项的全部理由。
  */
 data class MemoryItem(
     val personaId: String,
     val text: String,
     val createdAt: Long,
     val lastUsedAt: Long,
+    val kind: MemoryKind = MemoryKind.FACT,
+    val pinned: Boolean = false,
 )
 
 /**
@@ -55,6 +70,11 @@ class MemoryStore(private val file: File) {
                     text = text,
                     createdAt = o.optLong("createdAt", 0L),
                     lastUsedAt = o.optLong("lastUsedAt", 0L),
+                    // valueOf 要兜住：文件被手改过、或者以后加了新枚举值又降级，
+                    // 都会抛 IllegalArgumentException。落回 FACT 最接近「老数据」的语义。
+                    kind = runCatching { MemoryKind.valueOf(o.optString("kind", "FACT")) }
+                        .getOrDefault(MemoryKind.FACT),
+                    pinned = o.optBoolean("pinned", false),
                 )
             }
         }.getOrElse { emptyList() }
@@ -68,7 +88,10 @@ class MemoryStore(private val file: File) {
                     .put("personaId", item.personaId)
                     .put("text", item.text)
                     .put("createdAt", item.createdAt)
-                    .put("lastUsedAt", item.lastUsedAt),
+                    .put("lastUsedAt", item.lastUsedAt)
+                    // 2.387：必须和上面 load() 那边成对（只写不读 = 白写）。
+                    .put("kind", item.kind.name)
+                    .put("pinned", item.pinned),
             )
         }
         val text = JSONObject()

@@ -130,11 +130,23 @@ fun String.asLiteral(): String =
  *    气泡用显式内边距并按内容收缩（解决首泡更高 / 短句大空泡）。
  *  * **2.383（2026-11-01）**：多气泡**只作用于角色会话**；Ask 回复恢复单卡
  *    （2.382 的拆气泡把 Ask 也牵连了）。
+ *  * **2.384（2026-11-06）**：鸿蒙手表一唤输入框就闪退（没有 `ACTION_REMOTE_INPUT` +
+ *    降级分支里 `FocusRequester` 未初始化）。**没对外发布过，版本号不进序列。**
+ *  * **2.385（2026-11-22）**：「说话像人」—— 输出规矩第 2/3 条回摆、新增第 9/10 条；
+ *    「此刻」从一句状态扩成「状态 + 今天的一件小事」。2.384 的鸿蒙修复并入这一版。
+ *  * **2.386（2026-11-22）**：「记得住」—— 会话滚动摘要（`summary` / `summaryUpToTs`
+ *    + `SummaryCompress`），超过发送预算的旧消息压成 ≤160 字小抄，注入【之前聊过】。
+ *  * **2.387（2026-11-22）**：「记得对」—— 长按「记住这条」+ 本地关键词规则 + 记忆分两类
+ *    （FACT/EVENT）+ 上限 16/60/注入 10 + `restartPersona` 只清非 pinned 的记忆。
+ *  * **2.388（2026-11-22）**：「像在处关系」—— 主动开口改由模型现说（本地句池降级为兜底）
+ *    + 新增【你们】关系一行（三档，算出来的）+ 设置里加「主动频率」三档。
+ *  * **2.389（2026-12-06）**：Ask 默认提示词重写 —— 只约束**排版**（禁表格/标题/加粗/分割线），
+ *    不约束内容；并加两轮迁移（2.0→2.1→2.389），用户没改过的旧默认值会被换掉。
  *
  * （别用 `java.math.BigDecimal`：Kotlin DSL 里 `java` 这个名字被 JavaPluginExtension
  * 占了，`java.math` 会报 `Unresolved reference: math`。）
  */
-val appVersionName = "2.383"
+val appVersionName = "2.389"
 val appVersionCode = appVersionName.split(".").let { parts ->
     require(parts.size == 2 && parts[0].toIntOrNull() != null) {
         "versionName「$appVersionName」不是「主.次」的写法（约定是 2.31 / 2.32 / 3.0 …）"

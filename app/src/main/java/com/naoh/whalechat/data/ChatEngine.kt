@@ -128,15 +128,11 @@ object ChatEngine {
     /**
      * 角色侧的 SharedPreferences（2.1 新增，与设置那套 prefs 分开）。
      *
-     * 存三样东西：
-     *  * [KEY_FISH_DEFAULTS_APPLIED_23] / [KEY_FISH_SKINS_APPLIED_34] —— 两次「整份换人设」
-     *    的一次性强覆盖凭据，各只跑一次；
-     *  * [KEY_FISH_SKIN_KEY] / [KEY_FISH_SKIN_CHOSEN] —— 用户当前选中的皮肤、以及
-     *    「他到底主动选过没有」（2.34 首启选择页的判据，见 [fishSkinChosen]）。
+     * 现在只存主动消息的记账（`proactive_last_*` / `proactive_count_*`）和一两个
+     * 一次性迁移标记。**皮肤相关的键（`fish_skin_key` / `fish_skin_chosen` /
+     * `fish_skins_applied_*`）2.389 已全部删除** —— 只剩一套人设，没有「当前是谁」这回事。
      *
-     * ⚠️ 这些键**只在 [seedBuiltinPersonasIfNeeded] 和 [applyFishSkin] 里读写**，
-     * 不进任何 personas 落盘路径；必须真正落盘（而不是内存），否则每次冷启动都会把
-     * 用户的人设改回去。
+     * ⚠️ 这些键必须真正落盘（而不是内存），否则每次冷启动都会重复触发同一次主动消息。
      */
     private lateinit var personaPrefs: SharedPreferences
 
@@ -165,145 +161,21 @@ object ChatEngine {
      */
     private lateinit var memoryPrefs: SharedPreferences
 
-    /** 大肥鱼 2.3 强覆盖是否已经跑过。落盘标记位，见 [KEY_FISH_DEFAULTS_APPLIED_23]。 */
-    private var fishDefaultsApplied23: Boolean
+    /**
+     * 「只保留基础款」这次一次性强覆盖是否跑过（2.389）。
+     *
+     * 删代码不会动到盘上已经复制进去的六块文本：选过魔丸 / 贴吧老哥的设备，
+     * `personas.json` 里存的还是那两份。所以这里主动覆盖一次，标记位保证只跑一次
+     * （否则用户以后在手机上改的东西会被每次冷启动抹掉）。
+     */
+    private var fishSingle389: Boolean
         get() = ::personaPrefs.isInitialized &&
-            personaPrefs.getBoolean(KEY_FISH_DEFAULTS_APPLIED_23, false)
+            personaPrefs.getBoolean(KEY_FISH_SINGLE_389, false)
         set(value) {
             if (::personaPrefs.isInitialized) {
-                personaPrefs.edit()
-                    .putBoolean(KEY_FISH_DEFAULTS_APPLIED_23, value)
-                    .apply()
+                personaPrefs.edit().putBoolean(KEY_FISH_SINGLE_389, value).apply()
             }
         }
-
-    /**
-     * 「老用户还没决定：保留原人设，还是换个新性格」的标记（2.39）。
-     *
-     * 只有一种情况会置位：升级上来时**已经和这条鱼聊过**、且从未主动选过皮肤
-     * （见 `seedBuiltinPersonasIfNeeded` 里 `preserveLegacy` 那段）。
-     * 置位期间人设**保持原样**，第一次点鱼会进选择页，最上面多一张
-     * 「保留原来的大肥鱼」的卡。
-     *
-     * 用户在页面上做了任何选择（保留 / 换皮肤）都会把它清掉 —— 它只该出现一次。
-     */
-    private var fishUpgradeChoicePending: Boolean
-        get() = ::personaPrefs.isInitialized &&
-            personaPrefs.getBoolean(KEY_FISH_UPGRADE_CHOICE_PENDING, false)
-        set(value) {
-            if (::personaPrefs.isInitialized) {
-                personaPrefs.edit()
-                    .putBoolean(KEY_FISH_UPGRADE_CHOICE_PENDING, value)
-                    .apply()
-            }
-        }
-
-    /**
-     * 是不是「老用户还没决定」（2.39）。UI 用它决定：
-     *  * 点大肥鱼先不直接进会话，而是进选择页；
-     *  * 选择页标题改成「大肥鱼更新了」，并在最上面加一张「保留原来的大肥鱼」。
-     */
-    fun fishUpgradeChoicePending(): Boolean = fishUpgradeChoicePending
-
-    /**
-     * 老用户选择「保留原来的大肥鱼」：**人设一个字都不改**，只把「选过皮肤」记上，
-     * 然后进入会话。
-     *
-     * ⚠️ 不调 applyFishSkin、不调 restartPersona：前者会换六块，后者会清消息。
-     * 这里唯一的副作用是 prefs 里的两个布尔（`chosen=true`、`pending=false`）。
-     *
-     * @return 会话 id（没有就现建一条，开场白仍是原来那句）
-     */
-    fun keepLegacyFish(): String? {
-        val persona = findPersona(BuiltinPersonas.BUILTIN_FISH_ID) ?: return null
-        // key 归一到「当前皮肤」：老用户可能根本没有这个键，写一个能让读取路径稳定。
-        writeFishSkin(currentFishSkin(), chosen = true)
-        fishUpgradeChoicePending = false
-        return openPersonaChat(persona.id)
-    }
-
-    /**
-     * 「MC老登皮肤已下架」这次一次性迁移是否跑过（2.381）。见 [KEY_FISH_MC_REMOVED_381]。
-     *
-     * 和 [fishDaughterRemoved38] 同一个模式：already-落盘的六块文本不会因为删代码而消失，
-     * 所以必须主动覆盖一次；标记位保证只跑一次。
-     */
-    private var fishMcRemoved381: Boolean
-        get() = ::personaPrefs.isInitialized &&
-            personaPrefs.getBoolean(KEY_FISH_MC_REMOVED_381, false)
-        set(value) {
-            if (::personaPrefs.isInitialized) {
-                personaPrefs.edit()
-                    .putBoolean(KEY_FISH_MC_REMOVED_381, value)
-                    .apply()
-            }
-        }
-
-    /** 大肥鱼「2.34 换成五皮肤」那次强覆盖是否已经跑过。见 [KEY_FISH_SKINS_APPLIED_34]。 */
-    private var fishSkinsApplied34: Boolean
-        get() = ::personaPrefs.isInitialized &&
-            personaPrefs.getBoolean(KEY_FISH_SKINS_APPLIED_34, false)
-        set(value) {
-            if (::personaPrefs.isInitialized) {
-                personaPrefs.edit()
-                    .putBoolean(KEY_FISH_SKINS_APPLIED_34, value)
-                    .apply()
-            }
-        }
-
-    /**
-     * 「小女儿皮肤已下架」这次一次性迁移是否跑过（2.38）。见 [KEY_FISH_DAUGHTER_REMOVED_38]。
-     *
-     * 为什么需要一个标记位：这个迁移做的是「把已经落盘的六块文本覆盖回基础款」。
-     * 不记标记位的话，**每次冷启动都会再覆盖一次** —— 用户之后手动选/改过的设定
-     * 会被反复抹掉（和 2.3 强覆盖当初踩的是同一个坑）。
-     */
-    private var fishDaughterRemoved38: Boolean
-        get() = ::personaPrefs.isInitialized &&
-            personaPrefs.getBoolean(KEY_FISH_DAUGHTER_REMOVED_38, false)
-        set(value) {
-            if (::personaPrefs.isInitialized) {
-                personaPrefs.edit()
-                    .putBoolean(KEY_FISH_DAUGHTER_REMOVED_38, value)
-                    .apply()
-            }
-        }
-
-    /**
-     * 用户有没有**主动选过**皮肤。
-     *
-     * ⚠️ 这是首启选择页唯一的判据，**不能**用「prefs 里有 fish_skin_key」代替：
-     * 那个键在强覆盖时会被写成 `base`，可用户一次都没选过 —— 用键存在性判，
-     * 老用户升级上来会被直接放进基础款会话，永远看不到五皮肤。
-     *
-     * `personaPrefs` 还没初始化（`init` 之前）时返回 false：那种调用点本来也不该有，
-     * 兜底成「没选过」比崩掉好。
-     */
-    fun fishSkinChosen(): Boolean = ::personaPrefs.isInitialized &&
-        personaPrefs.getBoolean(KEY_FISH_SKIN_CHOSEN, false)
-
-    /**
-     * 用户当前皮肤。读不出来（没选过 / 键被清掉 / 值不认识）时用 [FishSkins.DEFAULT]。
-     *
-     * **这不代表「已经选过」**：种子和「重新加回」用它决定造哪一条鱼，
-     * 是否弹选择页仍然只看 [fishSkinChosen]。
-     */
-    fun currentFishSkin(): FishSkin = FishSkins.fromPrefs(
-        if (::personaPrefs.isInitialized) {
-            personaPrefs.getString(KEY_FISH_SKIN_KEY, null)
-        } else {
-            null
-        },
-    ) ?: FishSkins.DEFAULT
-
-    /** 写皮肤状态。[chosen] 单独给：强覆盖时要把「选过」打回 false。 */
-    private fun writeFishSkin(skin: FishSkin, chosen: Boolean) {
-        if (!::personaPrefs.isInitialized) return
-        personaPrefs.edit()
-            .putString(KEY_FISH_SKIN_KEY, skin.key.prefsValue)
-            .putBoolean(KEY_FISH_SKIN_CHOSEN, chosen)
-            .apply()
-    }
 
     fun init(context: Context) {
         if (::store.isInitialized) return
@@ -334,172 +206,43 @@ object ChatEngine {
     /**
      * 装完就带一条「大肥鱼」。
      *
-     * ## 为什么在 [init] 里做，而不是 `if (personas.isEmpty())`
+     * ## 为什么判「这个固定 id 在不在」，而不是「列表是不是空的」
      *
-     * 判据是**「这个固定 id 在不在」**，不是「列表是不是空的」。
      * 后者有两个致命后果：
      *  1. 用户把大肥鱼删掉之后，只要通讯录里还有别的角色，它就永远不回来 ——
-     *     于是「内置联系人」这件事变成了「只在第一次装的时候成立」；
+     *     「内置联系人」变成「只在第一次装的时候成立」；
      *  2. 用户把**所有**角色删光，它又会自己长回来 —— 用户会觉得删不掉。
      *
-     * 用固定 id 判存在性，就变成了一个**幂等**的补种：每次冷启动检查一遍，
-     * 不在就补，在就什么都不做。用户删掉它之后不会在**同一次会话里**复活
-     * （我们只在 init 跑），下次启动才补 —— 这个时间差是有意的：
-     * 立刻复活会让人以为删除没生效。要彻底不要它，目前只能删完就习惯它再出现一次，
-     * 这是「内置」这件事本身的代价，写在这里免得后来者以为是 bug。
-     *
-     * ## 为什么 `createdAt` 取 `now` 而不是编译期常量
-     *
-     * 排序键见 [Persona.sortKey]：没聊过的角色按 `createdAt` 排。给一个编译期时间戳
-     * 会让它在「刚装完」的那一刻就沉到列表最底 —— 用户会以为没装上。
-     *
-     * ## 2.34：种哪一条鱼由「上次选的皮肤」决定
-     *
-     * 补种时用 [currentFishSkin]（prefs 里的 `fish_skin_key`），读不到就用基础款。
-     * 但**「用了哪个皮肤」和「用户选过没有」是两件事**：种下来的这条鱼可能是基础款，
-     * 而 `fish_skin_chosen` 仍是 false —— 那种情况下用户点开它，先被带去选择页
-     * （判据在 [fishSkinChosen]）。
+     * 用固定 id 判存在性，就是一个**幂等**的补种：每次冷启动检查一遍，不在就补。
+     * 用户删掉它之后不会在**同一次会话里**复活（只在 init 跑），下次启动才补 ——
+     * 这个时间差是有意的：立刻复活会让人以为删除没生效。
      *
      * ## 落盘时机
      *
-     * 直接调 [commitPersonas]（异步写），**不阻塞启动**。这一步失败也只是下次启动再补一遍，
-     * 没有数据损失 —— 所以不需要 [savePersonaFromPhone] 那种同步写。
+     * 直接调 [commitPersonas]（异步写），**不阻塞启动**。失败也只是下次启动再补一遍。
      */
     private fun seedBuiltinPersonasIfNeeded() {
         val existing = findPersona(BuiltinPersonas.BUILTIN_FISH_ID)
         if (existing == null) {
-            _personas.value = _personas.value + BuiltinPersonas.fish(skin = currentFishSkin())
-            // ⚠️ 种下去的同时要把两个「老用户强覆盖」的标记位记上。
-            //
-            // 不记的后果（2.34 实测踩到）：新装的用户第一次启动走这条路、直接 return，
-            // 标记位仍是 false；他选完皮肤（比如魔丸）之后**第二次冷启动**，
-            // 下面那两个 if 就会把他当成「2.33 升上来的老用户」，把皮肤冲回基础款、
-            // 把 `fish_skin_chosen` 打回 false —— 表现是「选的皮肤重启一次就变回去了，
-            // 而且又被弹回选择页」。所以「新种一条鱼」本身就是「已经是最新状态」的证据。
-            //
-            // 皮肤 prefs **不动**：这里可能是「用户选过、之后删了鱼再加回来」，
-            // 那种情况要沿用他上次选的皮肤（currentFishSkin()），不能打回默认。
-            fishDefaultsApplied23 = true
-            fishSkinsApplied34 = true
-            // 2.38：新种的鱼不可能是「小女儿」，也把下架迁移标记为已完成。
-            fishDaughterRemoved38 = true
-            // 2.381：同理，「MC老登」也不会被新种出来。
-            fishMcRemoved381 = true
+            _personas.value = _personas.value + BuiltinPersonas.fish()
+            // 新种的鱼已经是最新状态，把一次性迁移标记为已完成 ——
+            // 不记的话，用户这次启动种下去、下次启动会再被当成「老设备」覆盖一遍。
+            fishSingle389 = true
             commitPersonas()
             return
         }
-        // ★ 2.39：老用户可以选择「保留原人设」。
+        // ★ 2.389：「只保留基础款」的一次性强覆盖。
         //
-        // 背景（用户 2026-11-01 反馈）：升级包对老用户做「整份换成新皮肤」，
-        // 用户会觉得「我原来是那条鱼，现在被动换掉了」，还容易误以为聊天记录也被覆盖。
-        // 所以：只要**已经和这条鱼聊过**（会话里至少有一条用户消息），
-        // 且**从未主动选过皮肤**，就**不覆盖人设**，改为第一次点她时给一张
-        // 「保留原来的大肥鱼」的卡（见 `FishSkinScreen`）。
-        //  * 选「保留」→ 什么都不改，只把 chosen 置 true（以后不再弹）；
-        //  * 选新皮肤 → 走 applyFishSkin，把六块换掉（那是用户自己的选择）。
-        // ⚠️ 两个覆盖的标记位照样记上：否则下次冷启动又会把它们当成「没跑过」。
-        // ⚠️ 聊天记录本来就一个字都不动；这一步只是让「人设」也不动。
-        val chattedWithFish = personaConversation(BuiltinPersonas.BUILTIN_FISH_ID)
-            ?.messages?.any { it.role == ChatRole.USER } == true
-        val preserveLegacy = chattedWithFish && !fishSkinChosen()
-        if (preserveLegacy) {
-            fishDefaultsApplied23 = true
-            fishSkinsApplied34 = true
-            fishUpgradeChoicePending = true
-            // 人设没动，不需要 commitPersonas()。
-        } else {
-            // ★ 2.3：一次性强行把人设换成新版（用户 2026-10-31 拍板「以 QQ 配置包那份为主」）。
-            //    2.1 的旧「定稿」整份作废 —— 2.3 把大肥鱼整份换成了「手表版」人设，
-            //    老用户装机后需要重新覆盖一次，所以标记位从 `_21` 升到 `_23`。
-            //    不做「只覆盖没改过的」判据 —— 用户改过的名字也会被覆盖回「大肥鱼」
-            //    （这会一次性抹掉用户给大肥鱼改过的名字；2.1 也是这么做的，已获用户同意）。
-            //    ⚠️ 只跑一次：标记位落盘（prefs）之后永不再覆盖，否则用户每改一次名字、
-            //    重启就被抹掉一次。标记位在 whalechat_persona prefs 里读写，不进任何落盘路径。
-            //    ⚠️ 覆盖时保留 existing.id / createdAt / lastChatAt（会话靠 personaId 找角色，
-            //    通讯录靠 lastChatAt 排序）；**聊天记录（conversations.json）一个字都不动**。
-            if (!fishDefaultsApplied23) {
-                _personas.value = _personas.value.map {
-                    if (it.id == BuiltinPersonas.BUILTIN_FISH_ID) {
-                        BuiltinPersonas.fish(id = existing.id)
-                            .copy(createdAt = existing.createdAt, lastChatAt = existing.lastChatAt)
-                    } else {
-                        it
-                    }
-                }
-                fishDefaultsApplied23 = true
-                commitPersonas()
+        // 只删代码不够：选过魔丸 / 贴吧老哥的设备，`personas.json` 里存的六块文本
+        // 是**当时复制进去的**，删掉 [BuiltinFish] 之外的定义不会动到盘上的旧文本。
+        // 所以这里主动覆盖一次，保留 id / createdAt / lastChatAt，**聊天记录一个字都不动**。
+        // 只在从没跑过时执行（标记位落盘），否则用户以后在手机上改的东西会被反复抹掉。
+        if (!fishSingle389) {
+            _personas.value = _personas.value.map {
+                if (it.id == BuiltinPersonas.BUILTIN_FISH_ID) BuiltinPersonas.asFish(it) else it
             }
-            // ★ 2.34：把 2.3 的「单份手表版」整份换成**基础款皮肤**，并把
-            //    `fish_skin_chosen` 打回 false —— 于是 2.33 升上来的老用户第一次点大肥鱼
-            //    会走一次选择流程（不这么做，他永远只会看到基础款）。
-            //
-            //    ⚠️ 顺序**必须**在 2.3 那一段之后：2.3 的覆盖写的是「手表版」，
-            //       2.34 的覆盖写的是「基础款皮肤」。反过来就又把基础款盖回手表版了。
-            //    ⚠️ 用 [BuiltinPersonas.withSkin] 而不是 `fish()`：保留 id / createdAt /
-            //       lastChatAt / source，通讯录排序和会话关联都不会跳。
-            //    ⚠️ 聊天记录不动。用户之前和「手表版大肥鱼」聊的内容原样留着 ——
-            //       人设换了不等于历史要删，「重新开始」才是清空历史的那条路。
-            if (!fishSkinsApplied34) {
-                _personas.value = _personas.value.map {
-                    if (it.id == BuiltinPersonas.BUILTIN_FISH_ID) {
-                        BuiltinPersonas.withSkin(it, FishSkins.DEFAULT)
-                    } else {
-                        it
-                    }
-                }
-                fishSkinsApplied34 = true
-                writeFishSkin(FishSkins.DEFAULT, chosen = false)
-                commitPersonas()
-            }
-        }
-        // ★ 2.38：「小女儿」皮肤下架（用户 2026-11-01 拍板）。
-        //
-        // 只删代码是不够的：已经在用电设备的 `personas.json` 里，六块文本是**当时复制进去的**，
-        // 删掉 [FishSkins] 里那份定义不会动到盘上的旧文本。所以这里做一次性的强覆盖：
-        //  * 判据两条 —— 存盘皮肤 key 是 `daughter`，**或者**角色名就是「小女儿」。
-        //    两道都要：用户可能在手机上把名字改过（第一条还在），
-        //    也可能之前切到了别的皮肤但名字没改回来（第二条兜底）。
-        //  * 覆盖成**基础款**（`FishSkins.DEFAULT`），保留 id / createdAt / lastChatAt；
-        //  * `chosen` 保持原值：已经选过皮肤的人不该被弹回选择页；
-        //  * 换完把 key 写成 `base`，避免 prefs 里永远留着一个已删除的枚举值。
-        //  * ⚠️ 只跑一次（标记位），否则用户之后改的设定会被每次冷启动抹掉。
-        if (!fishDaughterRemoved38) {
-            val storedKey = personaPrefs.getString(KEY_FISH_SKIN_KEY, null)
-            val isDaughter = storedKey == "daughter" ||
-                findPersona(BuiltinPersonas.BUILTIN_FISH_ID)?.name == "小女儿"
-            if (isDaughter) {
-                _personas.value = _personas.value.map {
-                    if (it.id == BuiltinPersonas.BUILTIN_FISH_ID) {
-                        BuiltinPersonas.withSkin(it, FishSkins.DEFAULT)
-                    } else {
-                        it
-                    }
-                }
-                writeFishSkin(FishSkins.DEFAULT, chosen = fishSkinChosen())
-                commitPersonas()
-            }
-            fishDaughterRemoved38 = true
-        }
-        // ★ 2.381：「MC老登」皮肤下架（用户 2026-11-01 拍板）。
-        //
-        // 和「小女儿」同一个处理：只删代码不够，盘上已经复制进去的六块文本要主动覆盖。
-        // 判据同样是两道（存盘 key / 角色名），覆盖成基础款，chosen 保持原值。
-        if (!fishMcRemoved381) {
-            val storedKey = personaPrefs.getString(KEY_FISH_SKIN_KEY, null)
-            val isMc = storedKey == "mc" ||
-                findPersona(BuiltinPersonas.BUILTIN_FISH_ID)?.name == "MC老登"
-            if (isMc) {
-                _personas.value = _personas.value.map {
-                    if (it.id == BuiltinPersonas.BUILTIN_FISH_ID) {
-                        BuiltinPersonas.withSkin(it, FishSkins.DEFAULT)
-                    } else {
-                        it
-                    }
-                }
-                writeFishSkin(FishSkins.DEFAULT, chosen = fishSkinChosen())
-                commitPersonas()
-            }
-            fishMcRemoved381 = true
+            fishSingle389 = true
+            commitPersonas()
         }
     }
 
@@ -545,10 +288,7 @@ object ChatEngine {
             return openPersonaChat(existing.id).orEmpty()
         }
         return createPersonaChat(
-            BuiltinPersonas.fish(
-                skin = currentFishSkin(),
-                id = BuiltinPersonas.freshFishId(),
-            ),
+            BuiltinPersonas.fish(id = BuiltinPersonas.freshFishId()),
         )
     }
 
@@ -825,87 +565,35 @@ object ChatEngine {
         update(conversation.id) {
             it.copy(
                 messages = listOf(ChatMessage(ChatRole.ASSISTANT, persona.openingLine)),
+                // ★ 2.386：摘要必须一起清。「重新开始」的语义是「当没聊过」，
+                //   留着摘要她开局就会提上一场的事 —— 那是这套机制里最出戏的一种 bug。
+                summary = "",
+                summaryUpToTs = 0L,
                 updatedAt = System.currentTimeMillis(),
             )
+        }
+        // ★ 2.387：长期记忆也一样要清 —— 但**只清模型抽出来的**，
+        //   「我叫什么」「我对花生过敏」是跨会话的稳定事实，是用户亲手给的，
+        //   被「重新开始」删掉是错的。摘要清了、记忆留着，正好对上用户对
+        //   「重新开始」的真实预期：换一场聊天，但你还认识我。
+        val keptMemories = keepPinnedMemories(personaId)
+        if (keptMemories != null) {
+            memories = keptMemories
+            io.launch { runCatching { memoryStore.save(keptMemories) } }
         }
         commit()
     }
 
     /**
-     * 换皮肤：**原地改那条大肥鱼的字段**，可选地顺手「重新开始」。
+     * 「重新开始」时该留下的记忆：**只保留 pinned 的**。
      *
-     * 五个皮肤共用一个 id（[BuiltinPersonas.BUILTIN_FISH_ID]），所以换皮肤不是
-     * 新建角色、也不是删了重建 —— 会话、聊天记录、通讯录排序全都不用动。
-     * 保留的字段见 [BuiltinPersonas.withSkin]（改 id 会话就找不到人，
-     * 改 createdAt/lastChatAt 列表排序会跳）。
-     *
-     * ## ⚠️ 顺序不能反
-     *
-     * 先把六块写进 persona 并落盘，**再**调 [restartPersona] —— 那个函数读的是
-     * `findPersona(...).openingLine`，写之前调它，新会话上架的还是旧皮肤的开场白。
-     *
-     * ## [restart] = false 时也会刷新开场白的两种情况
-     *
-     *  * **从没聊过**（`lastChatAt == 0`）：会话里除了一句开场白什么都没有，
-     *    换掉它不是改历史。这和 [updatePersonaField] 改开场白时用的是同一条口径。
-     *  * 从预设页「添加」进来的新鱼：`addBuiltinPersona` 已经先建了一条带基础款
-     *    开场白的会话，用户这时才去选皮肤，不刷新就会「选的是贴吧老哥、
-     *    开口却是『在 / 说吧』」。
-     *
-     * 真的聊过之后，开场白就是历史的一部分，只有 [restart] = true（长按「重新开始」）
-     * 才会清空重来 —— 这条是产品口径，别为了「让新开场白看得见」去改它。
-     *
-     * ## 返回
-     *
-     * 会话 id（没有就现建一条）。返回 null 只有一种可能：大肥鱼已经不在通讯录里了
-     * （用户删过、而选择页还停在导航栈上）。调用方不该拿 null 去撞空白页。
-     *
-     * @param restart true = 清空消息、把新皮肤的开场白重新上架（「重新开始」那条路）
+     * @return 需要写回的新列表；没有变化时返回 null（调用方据此跳过写盘）
      */
-    fun applyFishSkin(skin: FishSkin, restart: Boolean): String? {
-        val persona = findPersona(BuiltinPersonas.BUILTIN_FISH_ID) ?: return null
-        val updated = BuiltinPersonas.withSkin(persona, skin)
-
-        // 1) 六块 + 名字 + 副标题先落地。restartPersona 要读这条最新的 persona。
-        _personas.value = _personas.value.map {
-            if (it.id == persona.id) updated else it
-        }
-        commitPersonas()
-
-        // 2) 皮肤状态落盘。**chosen = true**：走到这里说明用户真的点了一张卡。
-        writeFishSkin(skin, chosen = true)
-        // 2.39：只要用户主动选了新皮肤，就说明「保留原人设」那个选择已经做完了。
-        fishUpgradeChoicePending = false
-
-        // 3) 会话侧：标题（角色会话标题恒等于角色名）和「还没聊过的开场白」跟着换。
-        //    流式输出中不能改消息，先停掉 —— 但只有 restart 那条路会真的换掉整个列表。
-        personaConversation(persona.id)?.let { conversation ->
-            val refreshGreeting = !restart && persona.lastChatAt == 0L
-            if (restart && _streamingId.value == conversation.id) stop()
-            if (conversation.title != skin.name || refreshGreeting) {
-                update(conversation.id) {
-                    it.copy(
-                        title = skin.name,
-                        titleGenerated = true,
-                        messages = if (refreshGreeting) {
-                            listOf(ChatMessage(ChatRole.ASSISTANT, updated.openingLine))
-                        } else {
-                            it.messages
-                        },
-                    )
-                }
-                commit()
-            }
-        }
-
-        // 4) 最后才「重新开始」：它负责清空消息 + 用 updated.openingLine 重新上架。
-        if (restart) restartPersona(persona.id)
-
-        // 5) 没有会话时现建一条（greeting 上架），把 id 交给调用方去导航。
-        return openPersonaChat(persona.id)
+    private fun keepPinnedMemories(personaId: String): List<MemoryItem>? {
+        if (!::memoryStore.isInitialized) return null
+        val kept = memories.filterNot { it.personaId == personaId && !it.pinned }
+        return if (kept.size != memories.size) kept else null
     }
-
-    // ------------------------------------------------------- 主动消息（2.35）
 
     /**
      * 「打开即说」：打开一条**角色会话**时调一次，满足条件就先替 TA 说 1~3 句。
@@ -924,15 +612,21 @@ object ChatEngine {
      * 1. `isBusy` → 正在流式绝不插话（否则会把正在生成的回复挤开，
      *    而且 `update{}` 是「读一遍再整体写回」，和流式写回会互相覆盖）；
      * 2. `personaId == null` → Ask 会话不参与（红线：不动 Ask）；
-     * 3. 判定通过才取状态、拼句子（读 prefs 失败不该影响判定）；
-     * 4. **先把消息写进会话并落盘，再写记账**：反过来（先记「说过了」再插消息）
-     *    一旦插消息失败，用户就永远等不到那句，而系统以为说过了 —— 这一轮就白白丢掉。
+     * 3. 判定通过后**先记账、再发请求**（2.388）：生成是异步的，这期间用户可能
+     *    退出再进来 —— 不提前记账就会重复触发同一次主动，屏幕上出现两批「她先说的话」；
+     * 4. 插入前**重新读一次会话**，检查用户有没有抢先说话（见 [insertProactive]）。
      *
-     * ## 为什么每条是独立的 assistant 消息
+     * ## 2.388：句子由模型现说，本地句池降级为兜底
      *
-     * 2.35 时聊天页还是「一条消息一个气泡」（多气泡是 2.36）。拆成独立消息，
-     * **不用等 2.36 就能看到「她连发两句」**；2.36 之后也不会因此变成两层拆分。
-     * 时间戳都用同一个 `now`，排序稳定、观感是「一口气发出来」。
+     * 判定的六道闸一个字没动 —— 「不打扰」的保证不在这一层改。改的只是**说什么**：
+     * 隔了几小时打开会话，模型拿着「人设 + 摘要 + 记着的几件事 + 此刻」现写一两句，
+     * 而不是从写死的池子里挑一句。同一个角色主动到第三次还说同一句，这套就没价值了。
+     *
+     * 没网 / 没 Key / 3 秒超时 → 用 [ProactivePolicy.composeLines] 的兜底句。
+     * 用户感受不到差别，只是没那么贴题。
+     *
+     * **异步插入，不阻塞进会话**：历史消息本来就在屏幕上，两三秒后多出一条，
+     * 正好像刚收到。**不要**改成"先显示兜底句再替换" —— 替换会跳字，比等更假。
      */
     fun onChatOpened(conversationId: String) {
         if (!::personaPrefs.isInitialized) return
@@ -945,6 +639,9 @@ object ChatEngine {
         val settingsNow = settings.value
         val zone = ZoneId.systemDefault()
         val now = System.currentTimeMillis()
+        // 打开时刻：后面判断「用户是不是抢先说话了」用它。
+        val openedAt = now
+        val level = settingsNow.proactiveLevel
 
         // 「上次说话」取会话里最后一条**用户**消息，不是角色自己的 lastChatAt：
         // 主动消息刚插进来的那几条也是 assistant，用它们会让间隔永远差 0。
@@ -963,46 +660,150 @@ object ChatEngine {
                 todayCount = todayCount,
                 enabled = settingsNow.proactiveEnabled,
                 zone = zone,
+                // 2.388：频率由设置里的三档给，其余判据仍是写死的。
+                gapHours = level.gapHours,
+                dailyCap = level.dailyCap,
             )
         ) {
             return
         }
 
-        // 皮肤决定招呼语气；用户自建角色没有皮肤表 → null → 中性招呼（别套大肥鱼的口吻）。
-        val skinKey = if (persona.id == BuiltinPersonas.BUILTIN_FISH_ID) {
-            currentFishSkin().key
-        } else {
-            null
-        }
-        // 状态读取包一层 runCatching：这是「可选装饰」，读不到就只发招呼 + 关心（红线 7 失败静默）。
-        val state = runCatching { presence.stateFor(LocalDateTime.now(zone)) }.getOrDefault("")
-        val lines = ProactivePolicy.composeLines(
-            skinKey = skinKey,
-            gapMillis = now - lastUserAt,
-            hour = LocalDateTime.now(zone).hour,
-            state = state,
-            // ★ 2.37：有长期记忆就用它当钩子（记忆优先于状态，两者互斥）。
-            //   取这个角色**最近一条**记忆；没有就回落成上面那句状态。
-            memoryText = MemoryExtract.latestFor(memories, personaId)?.text,
-        )
-        if (lines.isEmpty()) return
-
-        val inserted = lines.map {
-            // ⚠️ 时间戳必须**具名**传：ChatMessage 第三个位置参数是 `reasoning`（String），
-            //    位置传 Long 会编译不过；就算将来签名变了，具名也不容易悄悄错位。
-            ChatMessage(role = ChatRole.ASSISTANT, content = it, timestamp = now)
-        }
-        update(conversation.id) {
-            it.copy(messages = it.messages + inserted, updatedAt = now)
-        }
-        commit()
-
+        // ⚠️ 先记账再发请求，理由见上面第 3 条。
         personaPrefs.edit()
             .putLong(proactiveLastKey(personaId), now)
             .putInt(todayKey, todayCount + 1)
             .apply()
+
+        // 招呼语气只分两种：内置的大肥鱼 / 用户自造的角色（后者用中性招呼，别串味）。
+        val isBuiltinFish = persona.id == BuiltinPersonas.BUILTIN_FISH_ID
+        val localNow = LocalDateTime.now(zone)
+        // 状态读取包一层 runCatching：这是「可选装饰」，读不到就只发招呼 + 关心（红线 7 失败静默）。
+        val state = runCatching { presence.stateFor(localNow) }.getOrDefault("")
+        // 兜底句：没 Key / 没网 / 超时都靠它。**不删**（删了这些场景就彻底没话了）。
+        val fallback = ProactivePolicy.composeLines(
+            isBuiltinFish = isBuiltinFish,
+            gapMillis = now - lastUserAt,
+            hour = localNow.hour,
+            state = state,
+            // ★ 2.37：有长期记忆就用它当钩子（记忆优先于状态，两者互斥）。
+            memoryText = MemoryExtract.latestFor(memories, personaId)?.text,
+        )
+
+        if (!hasApiKey()) {
+            insertProactive(conversationId, fallback, openedAt)
+            return
+        }
+
+        // 主动消息要的是**完整的那一行**「此刻」（含时间与间隔），不是 `state` 那半句。
+        val presenceLine = runCatching {
+            presence.lineFor(localNow, lastUserAt.takeIf { it > 0L })
+        }.getOrDefault("")
+
+        scope.launch {
+            val generated = generateProactive(persona, conversation, presenceLine)
+            insertProactive(conversationId, generated.ifEmpty { fallback }, openedAt)
+        }
         // ⚠️ 刻意不调 generateTitleIfNeeded：角色会话的标题恒等于角色名，
         //    叫模型总结一次会把名字冲掉（同 renamePersona 的注释）。
+    }
+
+    /**
+     * 让模型写一次主动消息（2.388）。
+     *
+     * 素材四块：人设 + 更早发生过什么（摘要）+ 你记得的事（最多 3 条）+ 此刻。
+     * **素材越准，主动开口越不像模板** —— 这也是为什么它排在记忆两版之后：
+     * 记忆还是空的时，模型拿着空素材也只能写出「回来啦」。
+     *
+     * 失败返回空列表，调用方回落到本地句池。这里**不抛异常**（整段 runCatching）。
+     */
+    private suspend fun generateProactive(
+        persona: Persona,
+        conversation: Conversation,
+        presenceLine: String,
+    ): List<String> {
+        val apiKey = settings.value.apiKey
+        if (apiKey.isBlank()) return emptyList()
+        val memoryBlock = memories
+            .filter { it.personaId == persona.id }
+            .let { list ->
+                // 和注入块同一个排序：用户钉住的排最前（2.387）。
+                val order = compareByDescending<MemoryItem> { it.pinned }
+                    .thenByDescending { it.lastUsedAt }
+                list.sortedWith(order).take(3).map { it.text }
+            }
+            .takeIf { it.isNotEmpty() }
+            ?.joinToString("\n") { "- $it" }
+            ?.let { "【你记得】\n$it" }
+            .orEmpty()
+
+        // ★ 2.388 补齐：摘要 + 记忆都是"攒出来"的，**短会话里两样都可能是空的** ——
+        //   那时模型只知道人设和「此刻」，主动开口就会变成"我今天拆了个快递"，
+        //   和你们刚聊的事毫无关系。所以这里再带一小截最近的原文（最多 6 条、
+        //   每条截 60 字）：主动开口要"接得上"，光有背景不够。
+        val recentBlock = conversation.messages
+            .filter { it.content.isNotBlank() && !it.error }
+            .takeLast(6)
+            .joinToString("\n") { m ->
+                val who = if (m.role == ChatRole.USER) "对方" else "你"
+                "$who：${m.content.take(60)}"
+            }
+            .let { if (it.isBlank()) "" else "【最近聊的】\n$it" }
+
+        val systemPrompt = listOf(
+            persona.buildCorePrompt(),
+            SummaryCompress.block(conversation.summary).orEmpty(),
+            recentBlock,
+            memoryBlock,
+            presenceLine,
+            ProactivePolicy.TASK,
+        ).filter { it.isNotBlank() }.joinToString("\n\n")
+
+        return runCatching {
+            client.complete(
+                apiKey = apiKey,
+                systemPrompt = systemPrompt,
+                userContent = "（你现在想主动找他说话）",
+                maxTokens = 80,
+                temperature = 0.85,
+                readTimeoutSeconds = 3,
+            )
+        }.getOrNull()?.let(ProactivePolicy::sanitize).orEmpty()
+    }
+
+    /**
+     * 把一条已经决定要插入的主动消息落到会话里（2.388）。
+     *
+     * ⚠️ **插入前重新读一次会话**：异步期间用户可能已经说话了、或者这条会话被删了。
+     *    判据是「有没有 timestamp 大于打开时刻的**用户**消息」—— 有就整条丢弃，
+     *    一个字都不插。用户 1 秒就自己发了消息，3 秒后再冒一句「回来啦」，
+     *    看起来就是她根本没在听人说话。
+     */
+    private fun insertProactive(
+        conversationId: String,
+        lines: List<String>,
+        openedAt: Long,
+    ) {
+        if (lines.isEmpty()) return
+        var inserted = false
+        update(conversationId) { conv ->
+            val overtaken = conv.messages.any {
+                it.role == ChatRole.USER && it.timestamp > openedAt
+            }
+            if (overtaken) {
+                conv
+            } else {
+                inserted = true
+                val at = System.currentTimeMillis()
+                conv.copy(
+                    messages = conv.messages + lines.map {
+                        // ⚠️ 时间戳具名传：第三个位置参数是 `reasoning`（String）。
+                        ChatMessage(role = ChatRole.ASSISTANT, content = it, timestamp = at)
+                    },
+                    updatedAt = at,
+                )
+            }
+        }
+        if (inserted) commit()
     }
 
     /** 每个角色各自的「上次主动开口」时间。键里带 personaId，换角色互不影响。 */
@@ -1300,6 +1101,9 @@ object ChatEngine {
         if (target.role != ChatRole.USER) return
 
         val kept = conversation.messages.take(index)
+        // ★ 2.386：编辑点落在已压缩区间内 ⇒ 摘要描述的是**一条已经被你放弃的分支**。
+        //   宁可丢一段摘要（下次自动重建），也不能让她下一轮讲一件"实际上没发生过"的事。
+        val branchedIntoSummary = target.timestamp <= conversation.summaryUpToTs
         // 被改掉的正好是这个会话的第一句：标题本来就是照着它起的，留着就成了一个
         // 和内容对不上的标题。清空并允许重新生成，列表里的标题才会跟着问题走。
         val firstQuestionGone = kept.none { it.role == ChatRole.USER }
@@ -1308,6 +1112,8 @@ object ChatEngine {
                 messages = kept,
                 title = if (firstQuestionGone) "" else it.title,
                 titleGenerated = if (firstQuestionGone) false else it.titleGenerated,
+                summary = if (branchedIntoSummary) "" else it.summary,
+                summaryUpToTs = if (branchedIntoSummary) 0L else it.summaryUpToTs,
             )
         }
         send(conversationId, body)
@@ -1454,8 +1260,36 @@ object ChatEngine {
         val memoryBlock = persona
             ?.let { MemoryExtract.rememberBlock(memories, it.id) }
             .orEmpty()
+        // ★ 2.388：【你们】关系一行，位置在**人设之后、摘要之前**。
+        //   为什么在这儿：从"我是谁"到"我们什么关系"到"更早发生过什么"到"具体的事"
+        //   到"此刻"，是一条由远及近的线。关系是读后面所有内容的前提 ——
+        //   同一句「想开点」，刚认识说出来是冒犯，老熟人说出来是关心。
+        //   ⚠️ 每次现算，不存储（见 Relationship 的注释）；出错就整块跳过，
+        //   绝不能因为它把这一条消息发不出去。
+        val relationBlock = if (persona != null) {
+            runCatching { Relationship.line(snapshot.messages, System.currentTimeMillis()) }
+                .getOrDefault("")
+        } else {
+            ""
+        }
+        // ★ 2.386：摘要块插在记忆**之前**。时间轴从远到近：
+        //   我是谁 → 更早发生过什么 → 你记得哪些具体的事 → 此刻 → 怎么说。
+        //   顺序反了（摘要放记忆后面）模型会把「他上周说想辞职」当成稳定事实反复提。
+        //   没有摘要时是空串，下面的 filter 会整块跳过，不留一个空标题。
+        val summaryBlock = if (persona != null) {
+            SummaryCompress.block(snapshot.summary).orEmpty()
+        } else {
+            ""
+        }
         val systemPrompt = persona?.let {
-            listOf(it.buildCorePrompt(), memoryBlock, presenceLine, CHAT_OUTPUT_RULES)
+            listOf(
+                it.buildCorePrompt(),
+                relationBlock,
+                summaryBlock,
+                memoryBlock,
+                presenceLine,
+                CHAT_OUTPUT_RULES,
+            )
                 .filter { part -> part.isNotBlank() }
                 .joinToString("\n\n")
         } ?: current.systemPrompt
@@ -1609,7 +1443,14 @@ object ChatEngine {
             // ★ 2.37：收尾后看看要不要抽一次长期记忆。
             //   放在 commit 之后：抽取读的是**已经落盘的消息**，避免读到半截状态；
             //   而且它内部整个包在 runCatching 里、只影响后台，不会拖慢这次回复的收尾。
+            // ★ 2.387：先用本地规则把「记住…」这类话入库，再让模型抽取。
+            //   顺序不能反：规则的条目先落盘，抽取时的 isDuplicate 就会跳过它们，不会重复记。
+            applyMemoryRules(conversationId)
             maybeExtractMemories(conversationId)
+            // ★ 2.386：收尾后顺带看看要不要压一次摘要。异步、静默、失败不推进游标。
+            //   放在这里而不是 send() 之前：用户按了发送，不能为了压缩多等一秒；
+            //   而且压缩只影响**下一次**发送。
+            maybeCompressSummary(conversationId)
         }
     }
 
@@ -1669,12 +1510,12 @@ object ChatEngine {
                     readTimeoutSeconds = MemoryExtract.EXTRACT_TIMEOUT_SECONDS,
                 )
             }.onSuccess { raw ->
-                val texts = MemoryExtract.parse(raw)
-                if (texts.isNotEmpty()) {
+                val parsed = MemoryExtract.parse(raw)
+                if (parsed.isNotEmpty()) {
                     val updated = MemoryExtract.merge(
                         existing = memories,
                         personaId = personaId,
-                        newTexts = texts,
+                        newItems = parsed,
                         now = System.currentTimeMillis(),
                     )
                     if (updated != memories) {
@@ -1689,6 +1530,128 @@ object ChatEngine {
 
     /** 记账键：每条会话各自记「抽到第几条用户消息」。 */
     private fun memoryExtractKey(conversationId: String) = "extracted_$conversationId"
+
+    /**
+     * 长按「记住这条」（2.387）。
+     *
+     * 不经过模型、不联网、不等抽取周期 —— 用户按了就必须记住。
+     * **断网也生效**，这是这一项存在的全部理由。
+     *
+     * 文本由调用方给（菜单里取那条消息的 content，[MemoryExtract.pin] 内部截 40 字）。
+     *
+     * @return true = 这次真的写进去了；false = 同一件事已经钉过，什么都没改
+     *
+     * ⚠️ **故意不走 [postNotice]**：那条通道渲染出来是红的（它本来就是给
+     * 「缺 API Key」这类错误用的）。「记住了」挂上去会看着像报错。
+     * 反馈由调用方用轻量提示给（[com.naoh.whalechat.ui.ChatScreen] 里那块小条）。
+     */
+    fun pinMemory(personaId: String, text: String): Boolean {
+        if (!::memoryStore.isInitialized) return false
+        val updated = MemoryExtract.pin(memories, personaId, text, System.currentTimeMillis())
+        if (updated == memories) return false
+        memories = updated
+        io.launch { runCatching { memoryStore.save(updated) } }
+        return true
+    }
+
+    /**
+     * 本地关键词规则（2.387）：用户明确说「记住」的，立刻入库，不等抽取周期。
+     *
+     * 只看**最近 4 条**用户消息：再往前的话要么已经被规则处理过、要么已经被模型抽走了，
+     * 每次回复都把 200 条重扫一遍没有意义。
+     *
+     * 命中走 [MemoryExtract.pin] 而不是 [MemoryExtract.merge]：用户说「记住」就是在
+     * 表达「这条重要」，pin 会自动把它置 pinned（也顺手处理了「同一件事说两遍」）。
+     * 代价是这些条目不会被淘汰 —— 但它们正是用户最不想丢的那些。
+     */
+    private fun applyMemoryRules(conversationId: String) {
+        if (!::memoryStore.isInitialized) return
+        val conversation = find(conversationId) ?: return
+        val personaId = conversation.personaId ?: return      // Ask 会话不记
+        val hits = conversation.messages
+            .asReversed()
+            .filter { it.role == ChatRole.USER }
+            .take(4)
+            .mapNotNull { MemoryExtract.ruleHit(it.content) }
+            .reversed()
+        if (hits.isEmpty()) return
+        var updated = memories
+        for (text in hits) {
+            updated = MemoryExtract.pin(updated, personaId, text, System.currentTimeMillis())
+        }
+        if (updated == memories) return
+        memories = updated
+        io.launch { runCatching { memoryStore.save(updated) } }
+    }
+
+
+    /**
+     * 滚动摘要压缩（2.386）。**后台小任务，失败完全静默。**
+     *
+     * ## 什么时候压
+     *
+     * 只对角色会话。待压区（发送预算装不下的那些旧消息）达到
+     * `MIN_PENDING_MESSAGES` 条或 `MIN_PENDING_CHARS` 字才压 ——
+     * 不按「每几轮」定时，因为消息长度差异太大，定时会一边浪费一边漏。
+     *
+     * ## 失败怎么办
+     *
+     * 什么都不做：不弹窗、不重试、**不推进 `summaryUpToTs`**。
+     * 最坏情况 = 这次没压成，下次再压，对话完全不受影响。
+     *
+     * ## 为什么在收尾之后
+     *
+     * 用户按了发送，不能为了压缩多等一秒。压缩只影响**下一次**发送。
+     *
+     * ## 为什么写完还要比对游标
+     *
+     * 请求是异步的，回来时会话可能已经被 `rewrite`（分叉）、`restartPersona`（清空）
+     * 或另一次压缩改过。这时把结果写回去，写的可能是**一条已经被放弃的分支**。
+     * 所以只在「游标还是我发请求时那个值」时才写入，否则整条结果作废 ——
+     * 宁可不写（下次再压），也不能让她讲一件实际上没发生过的事。
+     */
+    private fun maybeCompressSummary(conversationId: String) {
+        val conversation = find(conversationId) ?: return
+        if (conversation.personaId == null) return       // Ask 会话不压（红线：不动 Ask）
+        val apiKey = settings.value.apiKey
+        if (apiKey.isBlank()) return
+
+        val slice = SummaryCompress.pendingSlice(conversation.messages, conversation.summaryUpToTs)
+        if (!SummaryCompress.shouldCompress(slice)) return
+
+        val oldSummary = conversation.summary
+        val baselineUpTo = conversation.summaryUpToTs
+        val newUpTo = slice.last().timestamp
+        val userContent = SummaryCompress.buildUserContent(oldSummary, slice)
+
+        scope.launch {
+            runCatching {
+                client.complete(
+                    apiKey = apiKey,
+                    systemPrompt = SummaryCompress.PROMPT,
+                    userContent = userContent,
+                    maxTokens = SummaryCompress.COMPRESS_MAX_TOKENS,
+                    temperature = SummaryCompress.COMPRESS_TEMPERATURE,
+                    readTimeoutSeconds = SummaryCompress.COMPRESS_TIMEOUT_SECONDS,
+                )
+            }.onSuccess { raw ->
+                val summary = SummaryCompress.parse(raw)
+                if (summary.isBlank()) return@onSuccess
+                update(conversationId) { conv ->
+                    // 游标被别人动过 ⇒ 这条摘要描述的可能是另一条分支，整条丢弃。
+                    if (conv.summaryUpToTs != baselineUpTo) return@update conv
+                    conv.copy(
+                        summary = summary,
+                        summaryUpToTs = newUpTo,
+                        updatedAt = System.currentTimeMillis(),
+                    )
+                }
+                commit()
+            }
+            // onFailure 故意什么都不做（失败静默、游标不动、下次再压）。
+        }
+    }
+
 
     /**
      * 联网搜索 → 一段可以拼进上下文的「搜索资料」文本。**1.983 新增。**
@@ -2076,57 +2039,16 @@ object ChatEngine {
      * 这正是升版本号的目的。下次再整份换人设时同样要升成 `_24`，别复用旧键。
      *
      * 2.34 起它**仍然保留**：2.2 直接升到 2.34 的用户要先把人设换成 2.3 的手表版，
-     * 再被 [KEY_FISH_SKINS_APPLIED_34] 换成五皮肤的基础款（顺序见种子函数）。
+     * 再被后续的一次性强覆盖换回基础款（顺序见种子函数）。
      */
-    private const val KEY_FISH_DEFAULTS_APPLIED_23 = "fish_defaults_applied_23"
-
     /**
-     * 大肥鱼「2.34 换成五皮肤」强覆盖只跑一次的标记位键。
+     * 「只保留基础款」一次性强覆盖的标记位（2.389）。
      *
-     * 和上面那个是**两个独立的键**，理由相同：升版本号就是为了让覆盖再跑一次。
-     * 覆盖动作 = 把那条鱼换成基础款皮肤 + 把 [KEY_FISH_SKIN_CHOSEN] 打回 false，
-     * 于是 2.33 的老用户第一次点大肥鱼会走一次选择流程。
+     * 独立键、不复用以前那些 `fish_*_applied_*` / `fish_*_removed_*`：那些对应的皮肤
+     * 已经整份删除，留着只会让人以为还有别的皮肤可选。老键不清（项目约定：
+     * 老键一律不主动清理），但代码里不再读写。
      */
-    private const val KEY_FISH_SKINS_APPLIED_34 = "fish_skins_applied_34"
-
-    /**
-     * 「小女儿已下架」这次一次性迁移的标记位（2.38）。
-     *
-     * 每次冷启动检查一次「这条鱼是不是小女儿」，是就覆盖成基础款，然后记下这件事。
-     * 用**独立的键**（不是复用 `_34`）：`_34` 只表示「换过五皮肤」，
-     * 而这次是「删掉其中一份」 —— 两件事的先后顺序也不一样，合并会互相干扰。
-     * 下次再有皮肤下架，照这个模式加 `_39` / `_xx`，不要复用本键。
-     */
-    private const val KEY_FISH_DAUGHTER_REMOVED_38 = "fish_daughter_removed_38"
-
-    /**
-     * 「MC老登已下架」这次一次性迁移的标记位（2.381）。
-     *
-     * 独立键、独立标记：两次下架是两次产品决定，合并会互相干扰；
-     * 下次再删皮肤照这个模式加新键，**不要复用**。
-     */
-    private const val KEY_FISH_MC_REMOVED_381 = "fish_mc_removed_381"
-
-    /**
-     * 「老用户还没决定：保留原人设 / 换新性格」的标记位（2.39）。
-     *
-     * 值只在「升级上来、已有聊天记录、从未选过皮肤」时置 true；
-     * 用户在第一次选择页上做了选择（保留或换皮肤）后立刻清掉。
-     * **不要**把它当成「用户选过皮肤」的替代 —— 那个仍然是 `fish_skin_chosen`。
-     */
-    private const val KEY_FISH_UPGRADE_CHOICE_PENDING = "fish_upgrade_choice_pending"
-
-    /** 当前皮肤，存 [FishSkinKey.prefsValue]（`base` / `mowan` / …）。默认基础款。 */
-    private const val KEY_FISH_SKIN_KEY = "fish_skin_key"
-
-    /**
-     * 用户有没有**主动选过**皮肤。
-     *
-     * ⚠️ 和 [KEY_FISH_SKIN_KEY] 是**两个问题**，别合并成一个「键存在就算选过」：
-     * 强覆盖会写 `fish_skin_key = base`，但用户一次都没点过选择页。
-     * 首启选择页的判据只能是这个布尔值（见 [fishSkinChosen]）。
-     */
-    private const val KEY_FISH_SKIN_CHOSEN = "fish_skin_chosen"
+    private const val KEY_FISH_SINGLE_389 = "fish_single_389"
 
     /**
      * 带上文的条数上限（一问一答算两条）。
@@ -2137,12 +2059,21 @@ object ChatEngine {
     private const val HISTORY_MAX_MESSAGES = 20
 
     /**
-     * 角色会话的条数上限，比 ask 放宽到 30 条。
+     * 角色会话的条数上限，**200 条 ≈ 100 轮**。2026-11-22 从 30 上调。
      *
-     * 情感陪伴比问答更依赖连贯的记忆：TA 该记得住你上周说过什么，而 ask 模式
-     * 只关心眼下这一问。字数预算不动 —— 真正的上限是它，条数只是顺手放的闸。
+     * 为什么放这么宽：情感陪伴最怕「第 16 轮就把开头忘了」，而条数一直是真正的闸 ——
+     * 30 条时平均一条 35 字，合计才 1050 字，8000 字的预算只用掉 13%。
+     * 换句话说过去的瓶颈从来不是字数，是这条线。
+     *
+     * ⚠️ **真正的闸仍是 [HISTORY_MAX_CHARS]**：200 条 × 平均 40 字 = 8000 字，
+     * 刚好卡在预算上；消息一长（一次展开回答 300 字）照样先被字数砍掉，
+     * 所以这里只是「允许」，不保证真能发满 200 条。
+     * 同时**成本会上去**：单轮输入从约 1000 字涨到最多 8000 字（约 5300 token）。
+     *
+     * ⇒ 想「记得久又不变贵」，靠的是会话摘要压缩，不是继续抬这两个数。
+     *   摘要 + 保留 120 条原文，比直发 200 条更省，时间跨度还更长。
      */
-    private const val PERSONA_HISTORY_MAX_MESSAGES = 30
+    private const val PERSONA_HISTORY_MAX_MESSAGES = 200
 
     /** 角色名在列表标题位和气泡标签上的长度上限，跟 [Persona.name] 的约定一致。 */
     private const val PERSONA_NAME_MAX = 6

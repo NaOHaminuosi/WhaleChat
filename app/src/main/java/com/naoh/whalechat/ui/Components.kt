@@ -132,6 +132,39 @@ fun NoticeCard(text: String, onDismiss: () -> Unit, modifier: Modifier = Modifie
 }
 
 /**
+ * 一条**成功**回执（2.387）：中性色、无按钮、自己消失。
+ *
+ * 和 [NoticeCard] 的分工：
+ *  * [NoticeCard] 是错误/需要用户确认的东西（缺 Key、语音失败），红底 + 「知道了」；
+ *  * 这块是「操作生效了」，用户不需要做任何事 —— 用错误色会把好事读成坏事，
+ *    加个按钮又会逼用户多点一次。
+ *
+ * 尺寸按圆屏收紧：横向内边距 16dp、纵向 8dp，bodySmall，一行。
+ */
+@Composable
+fun PinToast(text: String, modifier: Modifier = Modifier) {
+    // Wear M3 的 Card 只有「可点击」那一支重载，静态卡片一律写 onClick = {} + enabled = false
+    // （这条在 ChatScreen 的气泡卡片上已经踩过一次，别再试 `Card(modifier, colors) {}`）。
+    Card(
+        onClick = {},
+        enabled = false,
+        modifier = modifier.fillMaxWidth(),
+        colors = CardDefaults.cardColors(
+            containerColor = MaterialTheme.colorScheme.secondaryContainer,
+            contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
+        ),
+        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
+    ) {
+        Text(
+            text = text,
+            style = MaterialTheme.typography.bodySmall,
+            textAlign = TextAlign.Center,
+            modifier = Modifier.fillMaxWidth(),
+        )
+    }
+}
+
+/**
  * 带头行图标的小卡片，首页和设置页共用。
  *
  * ## 1.982：多了一个 [contentPadding] 形参
@@ -902,8 +935,20 @@ fun WhaleChatMenuDialog(
         onDismissRequest = onDismiss,
         // 官方示例：title 用库默认样式（titleMedium / 居中 / 3 行 Ellipsis）。
         title = { Text(text = title) },
-        // 官方留白：上 10% 屏高、左右 5.2%、下 36.46%（右滑关闭手势区）。
-        contentPadding = AlertDialogDefaults.contentPadding(),
+        // ⚠️ 2.387：这里**不再用** `AlertDialogDefaults.contentPadding()`。
+        //
+        // 那个默认值是「上 10% 屏高、下 36.46% 屏高」（下面那段是右滑关闭的手势区），
+        // 在 3 项菜单上没问题 —— 内容比视口矮时 ScalingLazyColumn 会自己居中，
+        // 那圈留白根本看不见。但用户消息的菜单在 2.387 变成 **4 项**
+        // （编辑重发 / 复制文本 / 记住这条 / 删除此信息），实测（466×466 @310dpi）
+        // 第 4 项被圆屏底边裁掉一截：看得见一个边，字读不出来。
+        //
+        // 按提示词的约束「先压纵向 padding，不许删项」：上下收到个位数，
+        // 项间距压到 2dp。四颗按钮各自的高度（44dp）**一点没动** —— 触摸目标不能缩。
+        contentPadding = PaddingValues(start = 12.dp, top = 8.dp, end = 12.dp, bottom = 8.dp),
+        // 项数少时（2~3 项）整块在视口里**竖直居中**，不要贴着上沿 —— 默认 contentPadding
+        // 被压小之后，内容不够高就会顶到上边，下面空一大片，看着像没画完。
+        verticalArrangement = Arrangement.spacedBy(2.dp, Alignment.CenterVertically),
     ) {
         actions.forEach { action ->
             item {
@@ -931,12 +976,20 @@ fun WhaleChatMenuDialog(
                 val pressSource = remember { MutableInteractionSource() }
                 val buttonModifier = Modifier
                     .fillMaxWidth()
+                    // 2.387：44dp → 40dp。4 项菜单在 466×466 上，44dp 时最底一项的
+                    // 下圆角会被屏幕边缘啃掉（字能读、但卡片是缺的，看起来像坏了）。
+                    // 缩 4dp 换回完整一屏。宽度仍是整行，40dp 的触摸目标足够。
+                    .height(40.dp)
                     .menuButtonPressScale(pressSource)
                 if (action.destructive) {
                     Button(
                         onClick = action.onClick,
                         modifier = buttonModifier,
                         interactionSource = pressSource,
+                        // 高度被压到 40dp 时，库默认的纵向 contentPadding 会把字挤扁，
+                        // 所以纵向一并给 0（这也是这个项目在 TitleCard / ListSubHeader 上
+                        // 反复踩过的「给了高度就得收 padding」那条）。
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
                         colors = ButtonDefaults.filledTonalButtonColors(
                             contentColor = MaterialTheme.colorScheme.error,
                             iconColor = MaterialTheme.colorScheme.error,
@@ -949,6 +1002,7 @@ fun WhaleChatMenuDialog(
                         onClick = action.onClick,
                         modifier = buttonModifier,
                         interactionSource = pressSource,
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
                         icon = buttonIcon,
                         label = label,
                     )

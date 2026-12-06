@@ -28,6 +28,9 @@ object AppIcons {
     val Person: ImageVector by lazy { vector("Person", PERSON) }
     val Bubble: ImageVector by lazy { vector("Bubble", BUBBLE) }
     val Eye: ImageVector by lazy { vector("Eye", EYE) }
+    val Paste: ImageVector by lazy { vector("Paste", PASTE) }
+    val Bookmark: ImageVector by lazy { vector("Bookmark", BOOKMARK) }
+    val Close: ImageVector by lazy { vector("Close", CLOSE) }
 
     private const val MIC =
         "M12,14c1.66,0 2.99,-1.34 2.99,-3L15,5c0,-1.66 -1.34,-3 -3,-3S9,3.34 9,5v6c0,1.66 " +
@@ -105,6 +108,37 @@ object AppIcons {
         "M12,4.5C7,4.5 2.73,7.61 1,12c1.73,4.39 6,7.5 11,7.5s9.27,-3.11 11,-7.5c-1.73,-4.39 " +
             "-6,-7.5 -11,-7.5zM12,17c-2.76,0 -5,-2.24 -5,-5s2.24,-5 5,-5 5,2.24 5,5 -2.24,5 -5,5z" +
             "M12,9c-1.66,0 -3,1.34 -3,3s1.34,3 3,3 3,-1.34 3,-3 -1.34,-3 -3,-3z"
+
+    /**
+     * Material Symbols「content_paste」：一块带夹子的板子，用于输入页的「粘贴」。
+     *
+     * 这颗图标必须自己画：上一页的复制动作（聊天记录长按「复制」）没有对应图标，
+     * 全应用这是第一处需要「剪贴板」这个概念的地方。`material-icons-extended`
+     * 为它一个图标要带上整个包，不值。
+     */
+    private const val PASTE =
+        "M19,2h-4.18C14.4,0.84 13.3,0 12,0c-1.3,0 -2.4,0.84 -2.82,2H5c-1.1,0 -2,0.9 -2,2v14c0,1.1 " +
+            "0.9,2 2,2h14c1.1,0 2,-0.9 2,-2V4c0,-1.1 -0.9,-2 -2,-2zM12,2c0.55,0 1,0.45 1,1s-0.45,1 " +
+            "-1,1 -1,-0.45 -1,-1 0.45,-1 1,-1zM19,18H5V4h2v3h10V4h2v14z"
+
+    /**
+     * Material Symbols「bookmark」：一个书签页签，语义就是「把这条标下来留着」。
+     *
+     * 为什么用它而不是图钉：「钉住」在中文里会让人以为能取消钉住，
+     * 而这一项的实际行为是「写进她的长期记忆」—— 书签比图钉更接近「记下来」。
+     */
+    private const val BOOKMARK =
+        "M17,3L7,3c-1.1,0 -2,0.9 -2,2v16l7,-3 7,3L19,5c0,-1.1 -0.9,-2 -2,-2z"
+
+    /**
+     * Material Symbols「close」：一个叉，用于输入页的「取消」。
+     *
+     * 取消从文字按钮换成图标之后必须有一个叉：这一行三颗都是图标，
+     * 只有它「什么都不是」才最容易被当成坏了。叉是这三颗里唯一不需要学的符号。
+     */
+    private const val CLOSE =
+        "M19,6.41L17.59,5 12,10.59 6.41,5 5,6.41 10.59,12 5,17.59 6.41,19 12,13.41 17.59,19 " +
+            "19,17.59 13.41,12z"
 
     private fun vector(name: String, pathData: String): ImageVector = ImageVector.Builder(
         name = name,

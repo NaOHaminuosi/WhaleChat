@@ -45,7 +45,6 @@ import androidx.wear.compose.material3.PagerScaffoldDefaults
 import androidx.wear.compose.material3.ScreenScaffold
 import androidx.wear.compose.material3.Text
 import androidx.wear.compose.material3.TitleCard
-import com.naoh.whalechat.data.BuiltinPersonas
 import com.naoh.whalechat.data.ChatEngine
 import com.naoh.whalechat.data.Conversation
 import com.naoh.whalechat.data.Persona
@@ -442,15 +441,6 @@ fun HomeScreen(
     /** 参数是**从哪一页点进设置的** —— 设置页拿它决定要不要多给一个「管理人设」入口。 */
     onOpenSettings: (HomePage) -> Unit,
     onOpenPersona: (String) -> Unit,
-    /**
-     * 长按 →「重新开始」。2.34 起**不再在这里弹二次确认**，而是把导航交给上层：
-     * 上层跳大肥鱼的选择页（标题「换个性格，重新开始」），选完皮肤才清记录。
-     *
-     * 为什么这样做：皮肤选择是「重新开始」的一部分 —— 用户按这个按钮想要的
-     * 往往就是「换个人（格）重新聊」，而弹一个「记录会清空」的确认框再让他
-     * 回通讯录长按一次，等于把两件事硬拆成两步。
-     */
-    onRestartPersona: (String) -> Unit,
     onNewPersona: () -> Unit,
     onOpenPersonaDetail: (String) -> Unit,
 ) {
@@ -508,7 +498,6 @@ fun HomeScreen(
 
                         else -> ContactsPage(
                             onOpenPersona = onOpenPersona,
-                            onRestartPersona = onRestartPersona,
                             onNewPersona = onNewPersona,
                             onOpenSettings = { onOpenSettings(HomePage.CHAT) },
                             onOpenPersonaDetail = onOpenPersonaDetail,
@@ -782,19 +771,14 @@ private fun AskPage(
  * 「改名」和「人设详情」里那一行名字是同一个入口、同一条路由（改短字段），
  * 不是两套代码；既然详情页里点得到，菜单里就不重复放一份。
  *
- * ## 2.34：「重新开始」分成两条路
+ * ## 2.389：所有角色走同一条「重新开始」
  *
- *  * **大肥鱼**（有五个皮肤）→ 直接进选择页，选完皮肤再清记录、进会话。
- *    确认框没了，但「记录会清空」这句提示搬到了选择页上（点卡片是用户自己按的）。
- *  * **其它角色**（用户自己造的，没有皮肤）→ 还是老样子：确认框 → `restartPersona`。
- *    「换性格」对它们无从谈起，套一个皮肤选择页只会更费解。
- *
- * 判据用 **id**（[BuiltinPersonas.BUILTIN_FISH_ID]）而不是名字 —— 名字会随皮肤变。
+ * 皮肤只剩基础款之后，「换性格再重开」这条路不存在了 —— 一律是
+ * 确认框（写明聊天记录会清空）→ `restartPersona`。
  */
 @Composable
 private fun ContactsPage(
     onOpenPersona: (String) -> Unit,
-    onRestartPersona: (String) -> Unit,
     onNewPersona: () -> Unit,
     onOpenSettings: () -> Unit,
     onOpenPersonaDetail: (String) -> Unit,
@@ -924,13 +908,8 @@ private fun ContactsPage(
                 // 星形（Sparkle）：「重新开始」和生成相关的动作同一族。
                 DialogAction("重新开始", icon = AppIcons.Sparkle) {
                     menuFor = null
-                    // 大肥鱼：进皮肤选择页（2.34），由那一页负责「换六块 → 清记录 → 进会话」。
-                    // 其它角色：没有皮肤可换，保持老的确认框 → restartPersona。
-                    if (persona.id == BuiltinPersonas.BUILTIN_FISH_ID) {
-                        onRestartPersona(persona.id)
-                    } else {
-                        restartTarget = persona
-                    }
+                    // 2.389：皮肤没了，所有角色走同一条路 —— 先确认，再清空、再上架开场白。
+                    restartTarget = persona
                 },
                 DialogAction("删角色", destructive = true, icon = AppIcons.Delete) {
                     menuFor = null
@@ -940,8 +919,7 @@ private fun ContactsPage(
         )
     }
 
-    // 2.34：这个确认框现在**只服务非大肥鱼的角色**（用户自己造的，没有皮肤可换）。
-    // 大肥鱼走选择页，确认信息写在那张页面上。
+    // 2.389：只保留一套人设之后，所有角色（含大肥鱼）都走这个确认框。
     // 「重新开始」对人设没有改动：清空消息、把存的 greeting 再上架一次。不联网、瞬间完成，
     // 所以文案要写明它做什么，不要写成「重置」这种含糊的词。
     restartTarget?.let { persona ->

@@ -58,6 +58,12 @@ class ConversationStore(private val file: File) {
         // 只写不读 = 界面永远拿不到数据（「解析对了、发射漏了」同一类）。
         .put("cacheHitTokens", c.cacheHitTokens)
         .put("cacheMissTokens", c.cacheMissTokens)
+        // 2.386 滚动摘要。这两个键**必须和下面 toConversation 那边成对**：
+        // 只写不读 = 行号看不到数据，是这类改动最容易留的坑（同 cache 那对）。
+        // 老文件没有它们 → optString("") / optLong(0) → 正好落在「没压过」上，
+        // 这就是正确语义，**不要**写迁移代码。
+        .put("summary", c.summary)
+        .put("summaryUpToTs", c.summaryUpToTs)
         .put(
             "messages",
             JSONArray().apply {
@@ -93,6 +99,9 @@ class ConversationStore(private val file: File) {
             // **这正是要的行为，不要为此写迁移**。
             cacheHitTokens = o.optLong("cacheHitTokens", 0L),
             cacheMissTokens = o.optLong("cacheMissTokens", 0L),
+            // 2.386：老文件里没有这两个键 → 空串 / 0，落在「没压过」上（正确语义）。
+            summary = o.optString("summary"),
+            summaryUpToTs = o.optLong("summaryUpToTs", 0L),
             messages = (0 until messages.length()).mapNotNull { i ->
                 val m = messages.optJSONObject(i) ?: return@mapNotNull null
                 ChatMessage(
